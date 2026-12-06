@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🍽️ 餐厅智能门禁监控系统</title>
+    <style>
+        /* ============================================================
+           全局样式 — 暗色主题，适合监控场景
+           ============================================================ */
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: "Microsoft YaHei", "PingFang SC", "Helvetica Neue", sans-serif;
+            background: #0a0e17;
+            color: #e0e0e0;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* ---------- 顶部标题栏 ---------- */
+        .header {
+            background: linear-gradient(135deg, #1a1f2e 0%, #2a1a3e 100%);
+            padding: 12px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 2px solid #3a3a5c;
+            flex-shrink: 0;
+        }
+        .header h1 {
+            font-size: 1.4em;
+            color: #fff;
+            letter-spacing: 2px;
+        }
+        .header .title-icon { font-size: 1.6em; margin-right: 8px; }
+        .header .status-bar {
+            display: flex;
+            gap: 20px;
+            font-size: 0.85em;
+            align-items: center;
+        }
+        .status-dot {
+            display: inline-block;
+            width: 10px; height: 10px;
+            border-radius: 50%;
+            margin-right: 5px;
+            animation: pulse 2s infinite;
+        }
+        .status-dot.green { background: #00ff88; box-shadow: 0 0 8px #00ff88; }
+        .status-dot.yellow { background: #ffaa00; box-shadow: 0 0 8px #ffaa00; }
+        .status-dot.red { background: #ff4444; box-shadow: 0 0 8px #ff4444; }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        /* ---------- 主内容区：三栏布局 ---------- */
+        .main-content {
+            display: flex;
+            flex: 1;
+            padding: 12px;
+            gap: 12px;
+            min-height: 0;
+        }
+
+        /* ---------- 左侧：视频画面 ---------- */
+        .video-panel {
+            flex: 7;
+            background: #11151d;
+            border-radius: 12px;
+            border: 1px solid #2a2a3c;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            overflow: hidden;
+        }
+        .video-panel img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            border-radius: 8px;
+        }
+        .video-placeholder {
+            color: #555;
+            font-size: 1.2em;
+            text-align: center;
+        }
+        .video-placeholder .icon { font-size: 5em; display: block; margin-bottom: 15px; }
+
+        /* 宠物告警浮层 */
+        .alert-overlay {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 0, 0, 0.9);
+            color: #fff;
+            padding: 15px 30px;
+            border-radius: 10px;
+            font-size: 1.2em;
+            font-weight: bold;
+            letter-spacing: 2px;
+            z-index: 10;
+            display: none;
+        }
+        .alert-overlay.show {
+            display: block;
+            animation: alertFlash 0.5s ease-in-out 6;
+        }
+        @keyframes alertFlash {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+
+        /* ---------- 右侧面板 ---------- */
+        .right-panel {
+            flex: 3;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            min-width: 300px;
+            max-width: 400px;
+        }
+
+        /* 统计面板 */
+        .stats-panel {
+            background: #11151d;
+            border: 1px solid #2a2a3c;
+            border-radius: 12px;
+            padding: 20px;
+            flex-shrink: 0;
+        }
+        .stats-panel h2 {
+            font-size: 1em;
+            color: #888;
+            margin-bottom: 15px;
+            letter-spacing: 1px;
+        }
+        .stat-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 0;
+            border-bottom: 1px solid #1a1a2c;
+        }
+        .stat-row:last-child { border-bottom: none; }
+        .stat-label {
+            color: #999;
+            font-size: 0.9em;
+        }
+        .stat-value {
+            font-size: 1.3em;
+            font-weight: bold;
+            color: #fff;
+        }
+        .stat-value.in { color: #00ff88; }
+        .stat-value.out { color: #ff6b6b; }
+        .stat-value.occupancy { color: #ffaa00; font-size: 1.8em; }
+        .stat-value.alert { color: #ff4444; }
+        .stat-icon { font-size: 1.2em; margin-right: 8px; }
+
+        /* 告警日志面板 */
+        .alert-log-panel {
+            background: #11151d;
+            border: 1px solid #2a2a3c;
+            border-radius: 12px;
+            padding: 15px;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 150px;
+        }
+        .alert-log-panel h2 {
+            font-size: 1em;
+            color: #888;
+            margin-bottom: 10px;
+            letter-spacing: 1px;
+            flex-shrink: 0;
+        }
+        .alert-log-list {
+            flex: 1;
+            overflow-y: auto;
+            font-size: 0.85em;
+        }
+        .alert-log-list::-webkit-scrollbar {
+            width: 4px;
+        }
+        .alert-log-list::-webkit-scrollbar-thumb {
+            background: #333;
+            border-radius: 2px;
+        }
+        .log-entry {
+            padding: 8px 12px;
+            margin-bottom: 6px;
+            border-radius: 6px;
+            border-left: 3px solid;
+            background: #181a24;
+        }
+        .log-entry.warning {
+            border-left-color: #ff4444;
+            background: #1a1218;
+        }
+        .log-entry.info {
+            border-left-color: #4488ff;
+        }
+        .log-entry .log-time {
+            color: #666;
+            font-size: 0.8em;
+        }
+        .log-entry .log-msg {
+            color: #ddd;
+            margin-top: 2px;
+        }
+
+        /* ---------- 底部控制栏 ---------- */
+        .control-bar {
+            background: #151820;
+            border-top: 1px solid #2a2a3c;
+            padding: 10px 24px;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            flex-shrink: 0;
+            flex-wrap: wrap;
+        }
+        button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 0.9em;
+            font-weight: bold;
+            letter-spacing: 1px;
+            transition: all 0.2s;
+            font-family: inherit;
+        }
+        button:hover { transform: translateY(-1px); opacity: 0.9; }
+        button:active { transform: translateY(0); }
+        .btn-start { background: #00cc66; color: #fff; }
+        .btn-stop { background: #ff4444; color: #fff; }
+        .btn-reset { background: #ffaa00; color: #111; }
+        .btn-screenshot { background: #4466ff; color: #fff; }
+
+        .control-bar label {
+            color: #888;
+            font-size: 0.85em;
+        }
+        .control-bar select, .control-bar input {
+            background: #1a1e2a;
+            color: #ddd;
+            border: 1px solid #3a3a5c;
+            border-radius: 6px;
+            padding: 8px 12px;
+            font-size: 0.85em;
+            font-family: inherit;
+        }
+
+        /* ---------- 响应式 ---------- */
+        @media (max-width: 900px) {
+            .main-content { flex-direction: column; }
+            .right-panel { flex-direction: row; max-width: none; min-width: 0; }
+            .stats-panel { flex: 1; }
+            .alert-log-panel { flex: 1; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- ========== 顶部标题栏 ========== -->
+    <div class="header">
+        <div>
+            <span class="title-icon">🍽️</span>
+            <h1 style="display:inline;">餐厅智能门禁监控系统</h1>
+        </div>
+        <div class="status-bar">
+            <span id="model-badge">
+                <span class="status-dot yellow"></span>
+                <span id="model-status-text">模型加载中...</span>
+            </span>
+            <span id="camera-badge">
+                <span class="status-dot green"></span>
+                <span>系统运行中</span>
+            </span>
+            <span style="color:#888;" id="clock">--:--:--</span>
+        </div>
+    </div>
+
+    <!-- ========== 主内容区 ========== -->
+    <div class="main-content">
+        <!-- 左侧: MJPEG 视频流 -->
+        <div class="video-panel" id="video-panel">
+            <img id="video-feed" src="/video_feed" alt="实时视频流"
+                 onerror="this.style.display='none'; document.getElementById('video-placeholder').style.display='block';">
+            <div class="video-placeholder" id="video-placeholder" style="display:none;">
+                <span class="icon">📷</span>
+                等待视频流...
+                <br><small style="color:#444;">请确认摄像头已连接或视频源可用</small>
+            </div>
+            <div class="alert-overlay" id="alert-overlay"></div>
+        </div>
+
+        <!-- 右侧: 统计 + 告警 -->
+        <div class="right-panel">
+            <!-- 统计面板 -->
+            <div class="stats-panel">
+                <h2>📊 实时统计</h2>
+                <div class="stat-row">
+                    <span class="stat-label"><span class="stat-icon">📥</span>进店人数</span>
+                    <span class="stat-value in" id="stat-in">0</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><span class="stat-icon">📤</span>离店人数</span>
+                    <span class="stat-value out" id="stat-out">0</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><span class="stat-icon">👥</span>当前店内人数</span>
+                    <span class="stat-value occupancy" id="stat-occupancy">0</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><span class="stat-icon">🔍</span>当前追踪目标</span>
+                    <span class="stat-value" id="stat-tracks">0</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><span class="stat-icon">🐾</span>今日宠物告警</span>
+                    <span class="stat-value alert" id="stat-pet-alerts">0</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><span class="stat-icon">⚡</span>处理帧率</span>
+                    <span class="stat-value" id="stat-fps">0 FPS</span>
+                </div>
+            </div>
+
+            <!-- 告警日志 -->
+            <div class="alert-log-panel">
+                <h2>📋 告警日志</h2>
+                <div class="alert-log-list" id="alert-log-list">
+                    <div class="log-entry info">
+                        <div class="log-time">--:--:--</div>
+                        <div class="log-msg">系统启动，等待视频流...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========== 底部控制栏 ========== -->
+    <div class="control-bar">
+        <button class="btn-stop" id="btn-stop" onclick="sendControl('stop')">⏸ 暂停监控</button>
+        <button class="btn-start" id="btn-start" onclick="sendControl('start')">▶ 开始监控</button>
+        <button class="btn-reset" onclick="sendControl('reset_counts')">🔄 重置计数</button>
+        <button class="btn-screenshot" onclick="takeScreenshot()">📷 截图保存</button>
+        <span style="color:#555;">|</span>
+        <label>视频源:</label>
+        <select id="video-source-select" onchange="changeVideoSource(this.value)">
+            <option value="0">摄像头 0</option>
+            <option value="1">摄像头 1</option>
+            <option value="test.mp4">测试视频文件</option>
+        </select>
+        <label>告警音量:</label>
+        <input type="range" id="volume-slider" min="0" max="100" value="80"
+               oninput="setVolume(this.value)" style="width:100px;">
+        <span id="volume-display" style="color:#888;font-size:0.8em;">80%</span>
+    </div>
+
+    <script>
+        // ============================================================
+        //  前端主控逻辑（纯 AJAX 轮询，无需 SocketIO）
+        // ============================================================
+
+        let alertSeq = 0;          // 已消费的最新告警序号
+        let alertCooldown = false; // 语音合成冷却
+        let volumeLevel = 0.8;     // 音量
+        let isRunning = true;
+
+        // ---------- 统计数据轮询 (每500ms) ----------
+        function pollStats() {
+            fetch('/api/stats')
+                .then(r => r.json())
+                .then(data => {
+                    updateStats(data);
+                })
+                .catch(err => console.error('统计轮询失败:', err));
+        }
+
+        // ---------- 告警增量轮询 (每500ms) ----------
+        function pollAlerts() {
+            fetch('/api/alerts?since=' + alertSeq)
+                .then(r => r.json())
+                .then(data => {
+                    alertSeq = data.seq;
+                    if (data.alerts && data.alerts.length > 0) {
+                        data.alerts.forEach(function(a) {
+                            handleAlert(a);
+                        });
+                    }
+                })
+                .catch(err => console.error('告警轮询失败:', err));
+        }
+
+        // ---------- 更新统计面板 ----------
+        function updateStats(data) {
+            document.getElementById('stat-in').textContent = data.in_count || 0;
+            document.getElementById('stat-out').textContent = data.out_count || 0;
+            document.getElementById('stat-occupancy').textContent = data.current_occupancy || 0;
+            document.getElementById('stat-tracks').textContent = data.total_tracks || 0;
+            document.getElementById('stat-pet-alerts').textContent = data.pet_alert_count || 0;
+            document.getElementById('stat-fps').textContent = (data.processing_fps || 0).toFixed(1) + ' FPS';
+
+            // 状态指示灯
+            const cameraDot = document.querySelector('#camera-badge .status-dot');
+            const cameraLabel = document.querySelector('#camera-badge span:last-child');
+            if (data.is_running) {
+                cameraDot.className = 'status-dot green';
+                cameraLabel.textContent = '系统运行中';
+                document.getElementById('btn-start').style.opacity = '0.5';
+                document.getElementById('btn-stop').style.opacity = '1';
+            } else {
+                cameraDot.className = 'status-dot red';
+                cameraLabel.textContent = '已暂停';
+                document.getElementById('btn-start').style.opacity = '1';
+                document.getElementById('btn-stop').style.opacity = '0.5';
+            }
+
+            // 模型状态
+            const modelDot = document.querySelector('#model-badge .status-dot');
+            const modelText = document.getElementById('model-status-text');
+            modelText.textContent = data.model_status || '未知';
+            if (data.model_status && data.model_status.indexOf('✅') !== -1) {
+                modelDot.className = 'status-dot green';
+            } else if (data.model_status && data.model_status.indexOf('⚠') !== -1) {
+                modelDot.className = 'status-dot yellow';
+            } else {
+                modelDot.className = 'status-dot red';
+            }
+        }
+
+        // ---------- 处理收到的告警 ----------
+        function handleAlert(alert) {
+            console.log('🚨 宠物告警:', alert);
+
+            // 日志
+            addLog('warning',
+                '🚨 检测到' + alert.pet_type + '进入！(' + alert.count + '只)');
+
+            // 视频浮层
+            showAlertOverlay(alert.message);
+
+            // 语音播报
+            speakAlert(alert.message);
+        }
+
+        // ---------- 视频告警浮层 ----------
+        function showAlertOverlay(message) {
+            const overlay = document.getElementById('alert-overlay');
+            overlay.textContent = '🚨 ' + message;
+            overlay.classList.remove('show');
+            void overlay.offsetWidth;  // 触发回流
+            overlay.classList.add('show');
+            setTimeout(function() {
+                overlay.classList.remove('show');
+            }, 5000);
+        }
+
+        // ---------- 语音合成 (Web Speech API) ----------
+        function speakAlert(message) {
+            if (alertCooldown) return;
+            if (!('speechSynthesis' in window)) {
+                console.warn('浏览器不支持语音合成');
+                return;
+            }
+
+            alertCooldown = true;
+
+            const utterance = new SpeechSynthesisUtterance(message);
+            utterance.lang = 'zh-CN';
+            utterance.rate = 0.85;
+            utterance.pitch = 1.0;
+            utterance.volume = volumeLevel;
+
+            // 优先选中文语音
+            const voices = window.speechSynthesis.getVoices();
+            const zhVoice = voices.find(v => v.lang.startsWith('zh'));
+            if (zhVoice) {
+                utterance.voice = zhVoice;
+            }
+
+            utterance.onend = function() { alertCooldown = false; };
+            utterance.onerror = function() { alertCooldown = false; };
+
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.speak(utterance);
+        }
+
+        // 预加载语音列表
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.getVoices();
+            window.speechSynthesis.onvoiceschanged = function() {
+                const zhVoices = window.speechSynthesis.getVoices()
+                    .filter(v => v.lang.startsWith('zh'));
+                console.log('可用中文语音:',
+                    zhVoices.map(v => v.name + ' (' + v.lang + ')').join(', '));
+            };
+        }
+
+        // ---------- 告警日志 ----------
+        function addLog(type, message) {
+            const list = document.getElementById('alert-log-list');
+            const now = new Date();
+            const timeStr = now.toTimeString().slice(0, 8);
+
+            const entry = document.createElement('div');
+            entry.className = 'log-entry ' + type;
+            entry.innerHTML =
+                '<div class="log-time">' + timeStr + '</div>' +
+                '<div class="log-msg">' + message + '</div>';
+
+            list.insertBefore(entry, list.firstChild);
+
+            while (list.children.length > 50) {
+                list.removeChild(list.lastChild);
+            }
+        }
+
+        // ---------- 控制指令 (POST) ----------
+        function sendControl(command) {
+            fetch('/api/control', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ command: command })
+            })
+            .then(r => r.json())
+            .then(data => {
+                console.log('控制响应:', data);
+                if (command === 'reset_counts') {
+                    addLog('info', '🔄 计数已重置');
+                } else if (command === 'stop') {
+                    addLog('info', '⏸ 监控已暂停');
+                } else if (command === 'start') {
+                    addLog('info', '▶ 监控已恢复');
+                }
+            })
+            .catch(err => console.error('控制请求失败:', err));
+        }
+
+        function changeVideoSource(source) {
+            addLog('info', '📷 切换视频源: ' + source + '（需重启服务生效）');
+        }
+
+        function setVolume(value) {
+            volumeLevel = value / 100;
+            document.getElementById('volume-display').textContent = value + '%';
+        }
+
+        // ---------- 截图 ----------
+        function takeScreenshot() {
+            const img = document.getElementById('video-feed');
+            if (!img || img.style.display === 'none') {
+                addLog('info', '⚠ 无视频画面可截图');
+                return;
+            }
+
+            const canvas = document.createElement('canvas');
+            canvas.width = img.naturalWidth || 960;
+            canvas.height = img.naturalHeight || 540;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+
+            const now = new Date();
+            const filename = 'door_screenshot_' +
+                now.toISOString().slice(0,19).replace(/:/g,'-') + '.png';
+
+            canvas.toBlob(function(blob) {
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                a.click();
+                URL.revokeObjectURL(url);
+                addLog('info', '📷 截图已保存: ' + filename);
+            });
+        }
+
+        // ---------- 时钟 ----------
+        function updateClock() {
+            document.getElementById('clock').textContent =
+                new Date().toTimeString().slice(0, 8);
+        }
+
+        // ---------- 启动轮询 ----------
+        setInterval(pollStats, 500);
+        setInterval(pollAlerts, 500);
+        setInterval(updateClock, 1000);
+        updateClock();
+
+        console.log('🍽️ 餐厅智能门禁监控系统 - 前端已就绪（纯 Ajax 模式）');
+        addLog('info', '🍽️ 系统已启动，MJPEG 视频流加载中...');
+
+        // 语音测试: 在控制台输入 testVoice()
+        window.testVoice = function() {
+            alertCooldown = false;
+            speakAlert('本店禁止携带宠物进店，请客户把宠物放入门口宠物托管处，感谢您的配合与理解。');
+            console.log('🔊 语音测试已触发');
+        };
+        console.log('💡 提示: 在控制台输入 testVoice() 可以测试语音播报');
+    </script>
+</body>
+</html>
