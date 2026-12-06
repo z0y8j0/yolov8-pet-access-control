@@ -6,6 +6,7 @@
 
 # Web 框架（只需要 Flask）
 flask>=3.0
+pillow>=10.0
 
 # 计算机视觉
 opencv-python>=4.8

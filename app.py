@@ -25,6 +25,7 @@ import time
 import base64
 import os
 import sys
+from pathlib import Path
 import logging
 from datetime import datetime
 from collections import defaultdict, deque
@@ -83,6 +84,7 @@ class GlobalState:
         self.model_status = "未加载"
         self.error_message = ""
         self.video_source = config.CAMERA_SOURCE
+        self.video_source_revision = 0
 
         # MJPEG 帧缓存（最新一帧的 JPEG 字节）
         self.latest_jpeg = None
@@ -109,6 +111,18 @@ class GlobalState:
                 'error_message': self.error_message,
                 'video_source': str(self.video_source),
             }
+
+    def set_video_source(self, source):
+        with self.lock:
+            self.video_source = source
+            self.video_source_revision += 1
+            self.error_message = ""
+        with self.frame_lock:
+            self.latest_jpeg = None
+
+    def get_video_source(self):
+        with self.lock:
+            return self.video_source, self.video_source_revision
 
     def set_jpeg(self, jpeg_bytes):
         """更新最新 JPEG 帧（MJPEG 流使用）"""
@@ -270,6 +284,16 @@ def _filter_pet_overlap(pet_dets, person_dets):
 # 视频处理管线
 # ============================================================
 
+def merge_pet_detections(detections, iou_threshold=0.6):
+    """Suppress duplicate boxes produced by the two independent detectors."""
+    kept = []
+    for detection in sorted(detections, key=lambda item: item[4], reverse=True):
+        if any(detection[5] == other[5] and _calc_iou(detection, other) > iou_threshold for other in kept):
+            continue
+        kept.append(detection)
+    return kept
+
+
 class VideoProcessor:
     """
     后台视频处理线程。
@@ -277,6 +301,7 @@ class VideoProcessor:
     """
 
     def __init__(self, person_model, pet_model):
+        self.stop_event = threading.Event()
         self.person_model = person_model
         self.pet_model = pet_model
 
@@ -317,7 +342,8 @@ class VideoProcessor:
                             person_detections.append([xyxy[0], xyxy[1], xyxy[2], xyxy[3], conf])
 
                         if cls_id in config.PET_CLASSES and conf >= config.PET_CONFIDENCE:
-                            pet_detections.append([xyxy[0], xyxy[1], xyxy[2], xyxy[3], conf, "pet"])
+                            label = "cat" if cls_id in config.CAT_CLASSES else "dog"
+                            pet_detections.append([xyxy[0], xyxy[1], xyxy[2], xyxy[3], conf, label])
             except Exception as e:
                 logger.error(f"YOLO 通用模型检测出错: {e}")
 
@@ -335,12 +361,13 @@ class VideoProcessor:
                         # best.pt 只用于检测猫（class 0），忽略其他类别
                         if conf >= 0.55 and cls_id == 0:
                             xyxy = box.xyxy[0].cpu().numpy()
-                            pet_detections.append([xyxy[0], xyxy[1], xyxy[2], xyxy[3], conf, "pet"])
+                            pet_detections.append([xyxy[0], xyxy[1], xyxy[2], xyxy[3], conf, "cat"])
             except Exception as e:
                 logger.error(f"自定义宠物模型检测出错: {e}")
 
         # ---- 去重：宠物框与行人框重叠时，按人优先，剔除误检 ----
         pet_detections = _filter_pet_overlap(pet_detections, person_detections)
+        pet_detections = merge_pet_detections(pet_detections)
 
         # ---- 阶段2: DeepSORT 追踪 ----
         tracked_results = []
@@ -382,7 +409,7 @@ class VideoProcessor:
             self.pet_consecutive_frames += 1
             if self.pet_consecutive_frames >= 2:
                 pet_types = set(d[5] for d in pet_detections)
-                pet_str = "和".join(pet_types)
+                pet_str = "和".join({"cat": "猫", "dog": "狗"}.get(item, item) for item in sorted(pet_types))
                 triggered, alert_info = state.trigger_pet_alert(pet_str, len(pet_detections))
                 if triggered:
                     logger.info(f"🚨 宠物告警: 检测到 {pet_str}!")
@@ -431,7 +458,7 @@ class VideoProcessor:
             conf = det[4]
             class_name = det[5]
             cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 0, 255), 3)
-            label = f"⚠ pet {conf:.2f}"
+            label = f"{class_name} {conf:.2f}"
             font = _get_chinese_font(18)
             if font is not None:
                 # PIL 绘制标签
@@ -439,9 +466,10 @@ class VideoProcessor:
                 draw = ImageDraw.Draw(pil_img)
                 bbox = draw.textbbox((0, 0), label, font=font)
                 tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-                label_bg = (x1, max(0, y1 - th - 10), min(frame.shape[1], x1 + tw + 10), y1)
+                label_y = max(42, y1 - th - 10)
+                label_bg = (x1, label_y, min(frame.shape[1], x1 + tw + 10), label_y + th + 10)
                 draw.rectangle(label_bg, fill=(255, 0, 0))
-                draw.text((x1 + 5, max(0, y1 - th - 5)), label, font=font, fill=(255, 255, 255))
+                draw.text((x1 + 5, label_y + 3), label, font=font, fill=(255, 255, 255))
                 frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
             else:
                 fallback = f"⚠ pet {conf:.2f}"
@@ -458,79 +486,73 @@ class VideoProcessor:
         frame = cv2.addWeighted(overlay, 0.6, frame, 0.4, 0)
         status_text = (
             f"IN:{stats['in_count']} | OUT:{stats['out_count']} | "
-            f"当前:{stats['current_occupancy']}人 | "
-            f"追踪:{stats['total_tracks']} | "
+            f"Inside:{stats['current_occupancy']} | "
+            f"Tracks:{stats['total_tracks']} | "
             f"FPS:{stats['processing_fps']}"
         )
         cv2.putText(frame, status_text, (10, 28),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         if state.pet_detected_this_frame:
-            cv2.putText(frame, "🚨 宠物告警!", (w - 200, 28),
+            cv2.putText(frame, "PET ALERT", (w - 200, 28),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
 
         return frame
 
     def run(self):
-        """后台线程主循环"""
-        logger.info(f"视频处理线程启动，视频源: {state.video_source}")
-
-        cap = cv2.VideoCapture(state.video_source)
-        if not cap.isOpened():
-            try:
-                cap = cv2.VideoCapture(int(state.video_source))
-            except (ValueError, TypeError):
-                pass
-
-        if not cap.isOpened():
-            state.error_message = f"无法打开视频源: {state.video_source}"
-            logger.error(state.error_message)
-            return
-
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
-
-        target_frame_time = 1.0 / config.TARGET_FPS
+        """Keep the worker alive while paused and reopen changed video sources."""
+        cap = None
+        opened_revision = -1
         self.frame_times = []
-
-        while state.is_running:
-            loop_start = time.time()
-
-            ret, frame = cap.read()
-            if not ret:
-                logger.warning("读取帧失败，尝试重连...")
-                cap.release()
-                cap = cv2.VideoCapture(state.video_source)
-                if not cap.isOpened():
-                    time.sleep(1)
+        target_frame_time = 1.0 / config.TARGET_FPS
+        try:
+            while not self.stop_event.is_set():
+                source, revision = state.get_video_source()
+                if revision != opened_revision or cap is None:
+                    if cap is not None:
+                        cap.release()
+                    cap = cv2.VideoCapture(source)
+                    opened_revision = revision
+                    if not cap.isOpened():
+                        state.error_message = f"无法打开视频源: {source}"
+                        cap.release()
+                        cap = None
+                        self.stop_event.wait(1.0)
+                        continue
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+                    state.error_message = ""
+                    self.tracker = DeepSortTracker(
+                        max_age=config.MAX_AGE, n_init=config.N_INIT,
+                        max_iou_distance=config.MAX_IOU_DISTANCE,
+                    )
+                    self.crossed_ids.clear()
+                if not state.is_running:
+                    self.stop_event.wait(0.05)
                     continue
-
-            h, w = frame.shape[:2]
-            if w != config.FRAME_WIDTH or h != config.FRAME_HEIGHT:
-                frame = cv2.resize(frame, (config.FRAME_WIDTH, config.FRAME_HEIGHT))
-
-            # 处理帧
-            annotated_frame = self.process_frame(frame)
-
-            # 编码为 JPEG，存入全局缓存供 MJPEG 流读取
-            _, jpeg = cv2.imencode('.jpg', annotated_frame,
-                                   [cv2.IMWRITE_JPEG_QUALITY, 75])
-            state.set_jpeg(jpeg.tobytes())
-
-            # 帧率统计
-            process_time = time.time() - loop_start
-            self.frame_times.append(process_time)
-            if len(self.frame_times) > 30:
-                self.frame_times.pop(0)
-            avg_time = np.mean(self.frame_times)
-            state.processing_fps = 1.0 / avg_time if avg_time > 0 else 0
-
-            # 帧率控制
-            elapsed = time.time() - loop_start
-            if elapsed < target_frame_time:
-                time.sleep(target_frame_time - elapsed)
-
-        cap.release()
-        logger.info("视频处理线程已退出")
+                loop_start = time.time()
+                ret, frame = cap.read()
+                if not ret or frame is None:
+                    # Reopen videos at EOF and retry temporarily unavailable cameras.
+                    cap.release()
+                    cap = None
+                    self.stop_event.wait(0.1)
+                    continue
+                if frame.shape[:2] != (config.FRAME_HEIGHT, config.FRAME_WIDTH):
+                    frame = cv2.resize(frame, (config.FRAME_WIDTH, config.FRAME_HEIGHT))
+                annotated = self.process_frame(frame)
+                encoded, jpeg = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                if encoded:
+                    state.set_jpeg(jpeg.tobytes())
+                process_time = time.time() - loop_start
+                self.frame_times.append(process_time)
+                self.frame_times = self.frame_times[-30:]
+                avg_time = float(np.mean(self.frame_times))
+                state.processing_fps = 1.0 / avg_time if avg_time > 0 else 0
+                self.stop_event.wait(max(0, target_frame_time - process_time))
+        finally:
+            if cap is not None:
+                cap.release()
+            logger.info("视频处理线程已退出")
 
 
 # ============================================================
@@ -561,6 +583,25 @@ def api_alerts():
         'alerts': alerts,
         'seq': current_seq,
     })
+
+
+@app.route('/api/source', methods=['POST'])
+def api_source():
+    """Queue a camera index or an existing local video/image path for the worker."""
+    payload = request.get_json(silent=True) or {}
+    source = payload.get('source')
+    if isinstance(source, bool) or not isinstance(source, (int, str)):
+        return jsonify({'ok': False, 'message': '请选择摄像头或本地视频文件'}), 400
+    if isinstance(source, str):
+        source = source.strip()
+        if source.isdigit():
+            source = int(source)
+        elif not source or not Path(source).is_file():
+            return jsonify({'ok': False, 'message': '本地视频文件不存在'}), 400
+    if isinstance(source, int) and source < 0:
+        return jsonify({'ok': False, 'message': '摄像头索引不能为负数'}), 400
+    state.set_video_source(source)
+    return jsonify({'ok': True, 'source': str(source), 'message': '已提交视频源切换'})
 
 
 @app.route('/api/control', methods=['POST'])
@@ -639,8 +680,11 @@ def start_processor_thread():
     global processor, processor_thread
 
     if processor_thread is not None and processor_thread.is_alive():
-        state.is_running = False
-        processor_thread.join(timeout=2.0)
+        if processor is not None:
+            processor.stop_event.set()
+        processor_thread.join(timeout=5.0)
+        if processor_thread.is_alive():
+            raise RuntimeError("Previous video worker has not stopped")
 
     processor = VideoProcessor(person_model, pet_model)
     processor_thread = threading.Thread(target=processor.run, daemon=True)
@@ -653,6 +697,13 @@ def start_processor_thread():
 # ============================================================
 
 if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='YOLOv8 pet access monitoring')
+    parser.add_argument('--source', help='Camera index or local video/image path')
+    args = parser.parse_args()
+    if args.source is not None:
+        state.set_video_source(int(args.source) if args.source.isdigit() else args.source)
+
     print("=" * 60)
     print("   餐厅智能门禁监控系统")
     print("   基于 DeepSORT 行人追踪 + 宠物检测告警")
@@ -683,3 +734,7 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         logger.info("服务器已停止")
         state.is_running = False
+
+    finally:
+        if processor is not None:
+            processor.stop_event.set()

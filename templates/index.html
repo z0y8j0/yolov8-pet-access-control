@@ -405,6 +405,15 @@
 
         // ---------- 更新统计面板 ----------
         function updateStats(data) {
+            const sourceSelect = document.getElementById('video-source-select');
+            const activeSource = String(data.video_source ?? '0');
+            if (![...sourceSelect.options].some(option => option.value === activeSource)) {
+                const sourceOption = document.createElement('option');
+                sourceOption.value = activeSource;
+                sourceOption.textContent = '当前文件: ' + activeSource.split(/[\\/]/).pop();
+                sourceSelect.appendChild(sourceOption);
+            }
+            sourceSelect.value = activeSource;
             document.getElementById('stat-in').textContent = data.in_count || 0;
             document.getElementById('stat-out').textContent = data.out_count || 0;
             document.getElementById('stat-occupancy').textContent = data.current_occupancy || 0;
@@ -446,7 +455,7 @@
 
             // 日志
             addLog('warning',
-                '🚨 检测到' + alert.pet_type + '进入！(' + alert.count + '只)');
+                '🚨 检测到' + alert.pet_type + '进入！(' + alert.count + '只)', alert.timestamp);
 
             // 视频浮层
             showAlertOverlay(alert.message);
@@ -509,10 +518,10 @@
         }
 
         // ---------- 告警日志 ----------
-        function addLog(type, message) {
+        function addLog(type, message, timestamp) {
             const list = document.getElementById('alert-log-list');
             const now = new Date();
-            const timeStr = now.toTimeString().slice(0, 8);
+            const timeStr = timestamp || now.toTimeString().slice(0, 8);
 
             const entry = document.createElement('div');
             entry.className = 'log-entry ' + type;
@@ -548,8 +557,19 @@
             .catch(err => console.error('控制请求失败:', err));
         }
 
-        function changeVideoSource(source) {
-            addLog('info', '📷 切换视频源: ' + source + '（需重启服务生效）');
+        async function changeVideoSource(source) {
+            try {
+                const response = await fetch('/api/source', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ source })
+                });
+                const result = await response.json();
+                if (!response.ok || !result.ok) throw new Error(result.message || '切换失败');
+                addLog('info', '📷 ' + result.message + ': ' + result.source);
+            } catch (error) {
+                addLog('error', '视频源切换失败: ' + error.message);
+            }
         }
 
         function setVolume(value) {
